@@ -22,7 +22,7 @@ python bot.py
 3. Настройки:
    - Runtime: **Python 3**
    - Build Command: `pip install -r requirements.txt`
-   - Start Command: `python bot.py`
+   - Start Command: `python3 bot.py`
    - Instance Type: **Free**
 4. **Environment → Add Environment Variable**: `BOT_TOKEN` = токен от @BotFather.
 5. **Create Web Service**. В логах должно появиться `Start polling`.
