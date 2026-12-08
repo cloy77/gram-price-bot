@@ -1,8 +1,6 @@
-"""Gram Price — Telegram-бот, который каждые 5 минут присылает курс GRAM.
+"""Gram Price — Telegram-бот, который каждые 5 минут присылает курс TON (Toncoin).
 
-Курс берётся из DexScreener (бесплатно, без ключа): пара GRAM на блокчейне TON
-с наибольшей ликвидностью. Чтобы брать курс конкретного токена, укажите его
-адрес в GRAM_TOKEN_ADDRESS.
+Курс берётся из CoinGecko (бесплатно, без ключа); если он недоступен — из OKX.
 """
 
 import asyncio
@@ -26,9 +24,7 @@ load_dotenv()
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()  # необязательно: @канал или -100…
-TOKEN_ADDRESS = os.getenv("GRAM_TOKEN_ADDRESS", "").strip()
-TOKEN_SYMBOL = os.getenv("GRAM_SYMBOL", "GRAM").strip().upper()
-CHAIN = os.getenv("GRAM_CHAIN", "ton").strip().lower()
+TOKEN_SYMBOL = "TON"
 INTERVAL = int(os.getenv("INTERVAL_SECONDS", "300"))  # 5 минут
 SUBS_FILE = Path(os.getenv("SUBSCRIBERS_FILE", "subscribers.json"))
 
@@ -55,35 +51,48 @@ subscribers = load_subs()
 
 # ---------- курс ----------
 
-async def fetch_price(session: aiohttp.ClientSession) -> dict:
-    """Возвращает данные по самой ликвидной паре GRAM."""
-    if TOKEN_ADDRESS:
-        url = f"https://api.dexscreener.com/tokens/v1/{CHAIN}/{TOKEN_ADDRESS}"
-    else:
-        url = f"https://api.dexscreener.com/latest/dex/search?q={TOKEN_SYMBOL}"
-
+async def _get_json(session: aiohttp.ClientSession, url: str):
     async with session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as r:
         r.raise_for_status()
-        data = await r.json()
+        return await r.json()
 
-    pairs = data if isinstance(data, list) else data.get("pairs") or []
-    pairs = [
-        p for p in pairs
-        if p.get("chainId") == CHAIN
-        and p.get("baseToken", {}).get("symbol", "").upper() == TOKEN_SYMBOL
-        and p.get("priceUsd")
-    ]
-    if not pairs:
-        raise RuntimeError("пара GRAM не найдена")
 
-    best = max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
+async def fetch_coingecko(session: aiohttp.ClientSession) -> dict:
+    data = await _get_json(
+        session,
+        "https://api.coingecko.com/api/v3/coins/markets"
+        "?vs_currency=usd&ids=the-open-network&price_change_percentage=1h,24h",
+    )
+    c = data[0]
     return {
-        "price": float(best["priceUsd"]),
-        "change_h1": (best.get("priceChange") or {}).get("h1"),
-        "change_h24": (best.get("priceChange") or {}).get("h24"),
-        "volume_h24": (best.get("volume") or {}).get("h24"),
-        "url": best.get("url"),
+        "price": float(c["current_price"]),
+        "change_h1": c.get("price_change_percentage_1h_in_currency"),
+        "change_h24": c.get("price_change_percentage_24h_in_currency"),
+        "volume_h24": c.get("total_volume"),
+        "url": "https://www.coingecko.com/en/coins/toncoin",
     }
+
+
+async def fetch_okx(session: aiohttp.ClientSession) -> dict:
+    data = await _get_json(session, "https://www.okx.com/api/v5/market/ticker?instId=TON-USDT")
+    t = data["data"][0]
+    last, open24 = float(t["last"]), float(t["open24h"])
+    return {
+        "price": last,
+        "change_h1": None,
+        "change_h24": (last - open24) / open24 * 100 if open24 else None,
+        "volume_h24": float(t["volCcy24h"]),
+        "url": "https://www.okx.com/trade-spot/ton-usdt",
+    }
+
+
+async def fetch_price(session: aiohttp.ClientSession) -> dict:
+    """Курс TON в долларах: сначала CoinGecko, при ошибке — OKX."""
+    try:
+        return await fetch_coingecko(session)
+    except Exception as e:
+        log.warning("CoinGecko недоступен (%s), беру курс с OKX", e)
+        return await fetch_okx(session)
 
 
 def fmt_price(p: float) -> str:
@@ -120,7 +129,7 @@ async def get_text(session: aiohttp.ClientSession) -> str:
         return format_message(await fetch_price(session))
     except Exception as e:  # сеть, API, формат ответа
         log.warning("не удалось получить курс: %s", e)
-        return "⚠️ Не удалось получить курс GRAM, попробую позже."
+        return "⚠️ Не удалось получить курс TON, попробую позже."
 
 
 # ---------- команды ----------
@@ -131,7 +140,7 @@ async def cmd_start(message: Message) -> None:
     save_subs(subscribers)
     await message.answer(
         "Привет! Я <b>Gram Price</b> 💎\n"
-        "Буду присылать курс GRAM каждые 5 минут.\n\n"
+        "Буду присылать курс TON каждые 5 минут.\n\n"
         "/price — курс прямо сейчас\n"
         "/stop — отписаться"
     )
@@ -189,7 +198,7 @@ async def main() -> None:
     await start_health_server()
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     await bot.set_my_commands([
-        BotCommand(command="price", description="Курс GRAM сейчас"),
+        BotCommand(command="price", description="Курс TON сейчас"),
         BotCommand(command="start", description="Подписаться на курс"),
         BotCommand(command="stop", description="Отписаться"),
     ])
