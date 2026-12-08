@@ -188,7 +188,6 @@ def format_message(info: dict) -> str:
     now = datetime.now(timezone.utc).strftime("%H:%M UTC")
     lines = [
         f"💎 <b>{TOKEN_SYMBOL}</b>: <b>${fmt_price(info['price'])}</b>",
-        f"1 ч: {fmt_change(info['change_h1'])}",
         f"24 ч: {fmt_change(info['change_h24'])}",
     ]
     if info.get("volume_h24"):
