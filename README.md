@@ -41,4 +41,4 @@ python bot.py
 - `CHANNEL_ID` — канал для автопостинга (бот должен быть админом канала).
 - `INTERVAL_SECONDS` — интервал (по умолчанию 300 = 5 минут).
 
-Курс: CoinGecko API, запасной источник — OKX.
+Курс: CoinGecko, KuCoin, Gate, Kraken, CryptoCompare, OKX — по очереди, пока один не ответит.

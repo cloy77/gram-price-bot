@@ -1,6 +1,7 @@
 """Gram Price — Telegram-бот, который каждые 5 минут присылает курс TON (Toncoin).
 
-Курс берётся из CoinGecko (бесплатно, без ключа); если он недоступен — из OKX.
+Курс берётся из бесплатных API без ключа: CoinGecko, KuCoin, Gate, Kraken,
+CryptoCompare, OKX — по очереди, пока один не ответит.
 """
 
 import asyncio
@@ -51,13 +52,20 @@ subscribers = load_subs()
 
 # ---------- курс ----------
 
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; GramPriceBot/1.0)", "Accept": "application/json"}
+
+
 async def _get_json(session: aiohttp.ClientSession, url: str):
-    async with session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as r:
+    async with session.get(url, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=15)) as r:
         r.raise_for_status()
-        return await r.json()
+        return await r.json(content_type=None)
 
 
-async def fetch_coingecko(session: aiohttp.ClientSession) -> dict:
+def _pct(last: float, base: float):
+    return (last - base) / base * 100 if base else None
+
+
+async def fetch_coingecko(session):
     data = await _get_json(
         session,
         "https://api.coingecko.com/api/v3/coins/markets"
@@ -73,26 +81,94 @@ async def fetch_coingecko(session: aiohttp.ClientSession) -> dict:
     }
 
 
-async def fetch_okx(session: aiohttp.ClientSession) -> dict:
-    data = await _get_json(session, "https://www.okx.com/api/v5/market/ticker?instId=TON-USDT")
-    t = data["data"][0]
-    last, open24 = float(t["last"]), float(t["open24h"])
+async def fetch_kucoin(session):
+    d = (await _get_json(session, "https://api.kucoin.com/api/v1/market/stats?symbol=TON-USDT"))["data"]
+    return {
+        "price": float(d["last"]),
+        "change_h1": None,
+        "change_h24": float(d["changeRate"]) * 100,
+        "volume_h24": float(d["volValue"]),
+        "url": "https://www.kucoin.com/trade/TON-USDT",
+    }
+
+
+async def fetch_gate(session):
+    d = (await _get_json(session, "https://api.gateio.ws/api/v4/spot/tickers?currency_pair=TON_USDT"))[0]
+    return {
+        "price": float(d["last"]),
+        "change_h1": None,
+        "change_h24": float(d["change_percentage"]),
+        "volume_h24": float(d["quote_volume"]),
+        "url": "https://www.gate.io/trade/TON_USDT",
+    }
+
+
+async def fetch_kraken(session):
+    res = (await _get_json(session, "https://api.kraken.com/0/public/Ticker?pair=TONUSD"))["result"]
+    t = next(iter(res.values()))
+    last, opn = float(t["c"][0]), float(t["o"])
     return {
         "price": last,
         "change_h1": None,
-        "change_h24": (last - open24) / open24 * 100 if open24 else None,
+        "change_h24": _pct(last, opn),
+        "volume_h24": float(t["v"][1]) * last,
+        "url": "https://pro.kraken.com/app/trade/ton-usd",
+    }
+
+
+async def fetch_cryptocompare(session):
+    d = await _get_json(session, "https://min-api.cryptocompare.com/data/pricemultifull?fsyms=TON&tsyms=USD")
+    r = d["RAW"]["TON"]["USD"]
+    return {
+        "price": float(r["PRICE"]),
+        "change_h1": r.get("CHANGEPCTHOUR"),
+        "change_h24": r.get("CHANGEPCT24HOUR"),
+        "volume_h24": r.get("TOTALVOLUME24HTO"),
+        "url": None,
+    }
+
+
+async def fetch_okx(session):
+    t = (await _get_json(session, "https://www.okx.com/api/v5/market/ticker?instId=TON-USDT"))["data"][0]
+    last = float(t["last"])
+    return {
+        "price": last,
+        "change_h1": None,
+        "change_h24": _pct(last, float(t["open24h"])),
         "volume_h24": float(t["volCcy24h"]),
         "url": "https://www.okx.com/trade-spot/ton-usdt",
     }
 
 
+SOURCES = [
+    ("CoinGecko", fetch_coingecko),
+    ("KuCoin", fetch_kucoin),
+    ("Gate", fetch_gate),
+    ("Kraken", fetch_kraken),
+    ("CryptoCompare", fetch_cryptocompare),
+    ("OKX", fetch_okx),
+]
+_last_ok = 0  # с какого источника начинать: последний сработавший
+
+
 async def fetch_price(session: aiohttp.ClientSession) -> dict:
-    """Курс TON в долларах: сначала CoinGecko, при ошибке — OKX."""
-    try:
-        return await fetch_coingecko(session)
-    except Exception as e:
-        log.warning("CoinGecko недоступен (%s), беру курс с OKX", e)
-        return await fetch_okx(session)
+    """Курс TON в долларах: пробуем источники по очереди, пока один не ответит."""
+    global _last_ok
+    errors = []
+    n = len(SOURCES)
+    for i in range(n):
+        idx = (_last_ok + i) % n
+        name, fn = SOURCES[idx]
+        try:
+            info = await fn(session)
+            if not info["price"] or info["price"] <= 0:
+                raise ValueError("пустая цена")
+            _last_ok = idx
+            log.info("курс TON с %s: %s", name, info["price"])
+            return info
+        except Exception as e:
+            errors.append(f"{name}: {type(e).__name__} {e}")
+    raise RuntimeError("все источники недоступны — " + "; ".join(errors))
 
 
 def fmt_price(p: float) -> str:
